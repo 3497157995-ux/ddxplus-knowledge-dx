@@ -1,0 +1,402 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>知诊 Lab · DDXPlus 疾病诊断知识表达实验</title>
+  <meta name="description" content="从零实现贝叶斯网络与 ID3 决策树，在 DDXPlus 呼吸道疾病子集上做可解释诊断。纯前端、离线运行。">
+  <meta name="theme-color" content="#0f766e">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#diagnosis" data-view="diagnosis" aria-label="回到诊断工作台">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 32 32" fill="none">
+          <path d="M4 17h6l3-8 5 15 3-7h7" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </span>
+      <span class="brand-text"><b>知诊 Lab</b><small>DDXPlus · 知识表达实验</small></span>
+    </a>
+    <nav class="mainnav" aria-label="主导航">
+      <button class="nav-btn active" data-view="diagnosis">诊断工作台</button>
+      <button class="nav-btn" data-view="evaluation">模型评估</button>
+      <button class="nav-btn" data-view="about">实验说明</button>
+    </nav>
+    <div class="top-actions">
+      <span class="live-pill"><i></i>纯前端 · 本地推理</span>
+      <a class="repo-link" id="repoLink" href="#about" data-view="about">项目说明 ↗</a>
+    </div>
+  </header>
+
+  <main>
+    <!-- ============================ 诊断工作台 ============================ -->
+    <section class="view active" id="view-diagnosis">
+      <div class="hero">
+        <div class="hero-copy">
+          <p class="eyebrow">BAYESIAN NETWORK × DECISION TREE</p>
+          <h1>让每一次判断，<br><em>都有概率与规则可循。</em></h1>
+          <p class="lede">
+            给定一份呼吸道病例，贝叶斯网络用条件概率表更新五类疾病的后验，
+            决策树沿信息增益选出的分支给出判定路径。所有模型都在浏览器里从零训练，
+            不调用任何机器学习库。
+          </p>
+          <div class="hero-tags">
+            <span>条件概率表 CPT</span>
+            <span>变量消元</span>
+            <span>ID3 信息增益</span>
+            <span>缺失证据可解释</span>
+          </div>
+        </div>
+        <div class="hero-stats" aria-label="数据规模">
+          <div><b>4,000</b><span>训练病例</span></div>
+          <div><b>1,000</b><span>留出病例</span></div>
+          <div><b>5</b><span>呼吸道疾病</span></div>
+          <div><b>17</b><span>网络节点</span></div>
+        </div>
+      </div>
+
+      <div class="workspace">
+        <!-- 左：证据编辑器 -->
+        <aside class="card evidence-card" aria-labelledby="evidenceTitle">
+          <div class="card-head">
+            <div class="head-title"><span class="step">01</span><h2 id="evidenceTitle">病例证据</h2></div>
+            <div class="mini-actions">
+              <button id="randomCase" class="mini-btn" type="button">随机病例</button>
+              <button id="hideNegatives" class="mini-btn" type="button" title="把所有“否”改为“未知”，观察缺失证据的处理">隐藏阴性</button>
+              <button id="blankCase" class="mini-btn" type="button">清空</button>
+            </div>
+          </div>
+
+          <label class="case-select-label" for="caseSelect">载入测试病例</label>
+          <select id="caseSelect" class="case-select" aria-label="选择测试病例"></select>
+          <p class="case-meta" id="caseMeta">从 1,000 条留出病例中选择一条，自动填入年龄、性别与 16 个证据。</p>
+
+          <div class="subhead">人口学特征</div>
+          <div class="demo-row">
+            <span class="demo-label">年龄段</span>
+            <div class="seg" id="ageSeg" role="group" aria-label="年龄段">
+              <button type="button" data-age="" class="active">未知</button>
+              <button type="button" data-age="未成年">未成年</button>
+              <button type="button" data-age="18–39">18–39</button>
+              <button type="button" data-age="40–64">40–64</button>
+              <button type="button" data-age="65+">65+</button>
+            </div>
+          </div>
+          <div class="demo-row">
+            <span class="demo-label">性别</span>
+            <div class="seg" id="sexSeg" role="group" aria-label="性别">
+              <button type="button" data-sex="" class="active">未知</button>
+              <button type="button" data-sex="女">女</button>
+              <button type="button" data-sex="男">男</button>
+            </div>
+          </div>
+
+          <div class="subhead-row">
+            <span class="subhead">症状与风险因素</span>
+            <span class="tiny">点击切换：未知 → 是 → 否</span>
+          </div>
+          <div class="feature-grid" id="featureGrid" aria-label="症状与风险因素"></div>
+
+          <div class="evidence-foot">
+            <span id="observedCount">已观测 0 / 16</span>
+            <span class="gold-wrap" id="goldWrap" hidden>测试标签 <b id="goldLabel">—</b></span>
+            <button id="toggleGold" class="link-btn" type="button">显示测试标签</button>
+          </div>
+        </aside>
+
+        <!-- 中：结论 -->
+        <div class="main-col">
+          <div class="verdict-grid">
+            <article class="verdict bn" id="bnVerdict" aria-live="polite">
+              <div class="verdict-top">
+                <span class="model-badge"><i></i>贝叶斯网络</span>
+                <span class="verdict-meta">17 节点 · 变量消元</span>
+              </div>
+              <div class="verdict-main">
+                <span class="dx-name" id="bnTop">—</span>
+                <span class="dx-prob" id="bnProb">—</span>
+              </div>
+              <p class="verdict-sub" id="bnSub">等待证据输入</p>
+              <div class="mini-meter"><i id="bnMeter"></i></div>
+            </article>
+
+            <article class="verdict dt" id="dtVerdict" aria-live="polite">
+              <div class="verdict-top">
+                <span class="model-badge"><i></i>决策树</span>
+                <span class="verdict-meta" id="dtMeta">ID3 · 深度 4</span>
+              </div>
+              <div class="verdict-main">
+                <span class="dx-name" id="dtTop">—</span>
+                <span class="dx-prob" id="dtProb">—</span>
+              </div>
+              <p class="verdict-sub" id="dtSub">等待证据输入</p>
+              <div class="mini-meter"><i id="dtMeter"></i></div>
+            </article>
+          </div>
+
+          <section class="card posterior-card">
+            <div class="card-head">
+              <div class="head-title"><span class="step">02</span><h2>疾病后验分布</h2></div>
+              <span class="agreement" id="agreementTag">—</span>
+            </div>
+            <p class="card-sub">
+              贝叶斯网络在观测证据后给出的五类疾病概率。灰色竖线是训练集先验（五类均衡，各约 20%）。
+            </p>
+            <div class="posterior-bars" id="posteriorBars"></div>
+            <div class="stat-strip">
+              <div><span>证据联合概率 Z</span><b id="statZ">—</b></div>
+              <div><span>已观测证据</span><b id="statObs">—</b></div>
+              <div><span>推理耗时</span><b id="statTime">—</b></div>
+              <div><span>峰值因子行数</span><b id="statPeak">—</b></div>
+            </div>
+            <div class="card-actions">
+              <button id="exportBtn" class="primary-btn" type="button">导出本次结果 JSON</button>
+              <span class="disclaimer-inline">教学模型输出，不构成任何医疗建议</span>
+            </div>
+          </section>
+        </div>
+
+        <!-- 右：参数与表现 -->
+        <aside class="side-col">
+          <section class="card config-card">
+            <div class="card-head">
+              <div class="head-title"><span class="step">03</span><h2>模型参数</h2></div>
+            </div>
+            <div class="control">
+              <label for="alphaRange">拉普拉斯平滑 α <output id="alphaOut">1.0</output></label>
+              <input id="alphaRange" type="range" min="0.1" max="5" step="0.1" value="1">
+              <p>给每个取值加 α 个虚拟计数，避免零概率；改动后重新估计 CPT。</p>
+            </div>
+            <div class="control">
+              <label for="depthRange">决策树最大深度 <output id="depthOut">4</output></label>
+              <input id="depthRange" type="range" min="1" max="8" step="1" value="4">
+            </div>
+            <div class="control">
+              <label for="leafRange">最小叶样本数 <output id="leafOut">8</output></label>
+              <input id="leafRange" type="range" min="2" max="40" step="2" value="8">
+            </div>
+            <button id="retrainBtn" class="secondary-btn wide" type="button">重新训练两种模型</button>
+          </section>
+
+          <section class="card perf-card">
+            <div class="card-head">
+              <div class="head-title"><h2>留出集表现</h2></div>
+              <button class="link-btn" data-view="evaluation" type="button">完整评估 →</button>
+            </div>
+            <div class="perf-row"><span>贝叶斯网络</span><b id="perfBn">—</b></div>
+            <div class="perf-row"><span>预剪枝决策树</span><b id="perfDt">—</b></div>
+            <div class="perf-row"><span>当前树规模</span><b id="perfSize">—</b></div>
+            <p class="tiny">1,000 条留出病例 · 准确率 · 参数改动后自动更新</p>
+          </section>
+        </aside>
+      </div>
+
+      <!-- 网络图 -->
+      <section class="card network-card">
+        <div class="card-head">
+          <div class="head-title"><span class="step">04</span><h2>模型视图 · 17 节点网络</h2></div>
+          <div class="legend" aria-label="图例">
+            <span><i class="dot yes"></i>是</span>
+            <span><i class="dot no"></i>否</span>
+            <span><i class="dot unknown"></i>未知</span>
+          </div>
+        </div>
+        <p class="card-sub">
+          中心是五值疾病类别，16 个证据节点通过条件概率表与它相连。箭头表示概率分解方向，不代表医学因果。点击节点可切换状态。
+        </p>
+        <div class="network-wrap">
+          <svg id="networkSvg" viewBox="0 0 1200 440" role="img" aria-label="17 节点朴素贝叶斯网络：疾病类别连接 16 个证据节点"></svg>
+        </div>
+      </section>
+
+      <!-- 解释区 -->
+      <section class="card explain-card">
+        <div class="card-head explain-head">
+          <div class="head-title"><span class="step">05</span><h2>为什么得到这个结果？</h2></div>
+          <div class="tabs" role="tablist" aria-label="解释方式">
+            <button class="tab active" data-explain="ve" role="tab" aria-selected="true">变量消元</button>
+            <button class="tab" data-explain="tree" role="tab" aria-selected="false">决策树路径</button>
+            <button class="tab" data-explain="rules" role="tab" aria-selected="false">规则库</button>
+          </div>
+        </div>
+
+        <div class="explain-panel active" id="explain-ve" role="tabpanel">
+          <div class="explain-summary" id="veSummary"></div>
+          <div class="trace-list" id="veTrace"></div>
+        </div>
+
+        <div class="explain-panel" id="explain-tree" role="tabpanel">
+          <div class="tree-summary" id="treeSummary"></div>
+          <div class="tree-canvas" id="treeCanvas"></div>
+        </div>
+
+        <div class="explain-panel" id="explain-rules" role="tabpanel">
+          <p class="card-sub">每条从根到叶的路径对应一条 IF–THEN 规则。覆盖样本数与置信度都来自训练集。</p>
+          <div class="rule-list" id="ruleList"></div>
+        </div>
+      </section>
+
+      <footer class="site-foot">
+        <p>
+          数据：DDXPlus（Tchango et al., NeurIPS 2022 Datasets &amp; Benchmarks），课程 4,000 / 1,000 条呼吸道子集，CC BY 4.0。
+          本项目仅用于知识表达课程教学，不构成医疗建议或临床决策依据。
+        </p>
+        <p class="foot-links">
+          <a href="https://relumeow.top/AIIntroduceCourse/ch4-kr/tutorial.html" target="_blank" rel="noreferrer">课程教程 ↗</a>
+          <a href="https://relumeow.top/AIIntroduceCourse/ch4-kr/playground.html" target="_blank" rel="noreferrer">交互工作台 ↗</a>
+          <a href="https://github.com/mila-iqia/ddxplus" target="_blank" rel="noreferrer">DDXPlus 官方仓库 ↗</a>
+        </p>
+      </footer>
+    </section>
+
+    <!-- ============================ 模型评估 ============================ -->
+    <section class="view" id="view-evaluation">
+      <div class="page-head">
+        <p class="eyebrow">HOLDOUT EVALUATION</p>
+        <h1>在没见过的 1,000 例上，模型表现如何？</h1>
+        <p class="lede">
+          训练只用 4,000 条训练集，评估只用 1,000 条留出集。贝叶斯网络使用 16 个二元证据；
+          决策树还使用年龄段与性别。两者观测协议不同，指标应结合模型假设解读。
+        </p>
+      </div>
+
+      <div class="metric-grid" id="evalMetrics"></div>
+
+      <div class="eval-grid">
+        <section class="card eval-card">
+          <div class="card-head"><div class="head-title"><h2>准确率与宏平均 F1</h2></div></div>
+          <p class="card-sub">宏平均 F1 对五类疾病一视同仁，避免多数类掩盖少数类错误。</p>
+          <div class="compare-bars" id="evalBars"></div>
+        </section>
+
+        <section class="card eval-card">
+          <div class="card-head"><div class="head-title"><h2>树的深度实验</h2></div></div>
+          <p class="card-sub">固定最小叶样本数为 8，改变最大深度，观察留出集准确率与树规模。</p>
+          <div class="depth-chart" id="depthChart"></div>
+          <div class="table-wrap">
+            <table class="data-table" id="depthTable">
+              <thead><tr><th>最大深度</th><th>准确率</th><th>节点</th><th>叶</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+
+      <section class="card eval-card">
+        <div class="card-head">
+          <div class="head-title"><h2>混淆矩阵</h2></div>
+          <span class="tag">行 = 真实类别 · 列 = 预测类别</span>
+        </div>
+        <p class="card-sub">对角线越深说明分对越多。将鼠标停在单元格上可查看计数。</p>
+        <div class="cm-grid" id="confusionMatrices"></div>
+      </section>
+
+      <div class="eval-grid">
+        <section class="card eval-card">
+          <div class="card-head"><div class="head-title"><h2>类别分布</h2></div></div>
+          <p class="card-sub">课程子集按疾病等量抽样，因此训练集先验是 20% / 20% / 20% / 20% / 20%，不代表真实发病率。</p>
+          <div class="class-dist" id="classDist"></div>
+        </section>
+
+        <section class="card eval-card insight-card">
+          <div class="card-head"><div class="head-title"><h2>怎么读这些数字？</h2></div></div>
+          <ul class="insight-list">
+            <li><b>贝叶斯网络更高，不代表它更“懂医学”。</b>DDXPlus 是合成数据，给定疾病后证据近似条件独立，正好符合朴素贝叶斯假设。</li>
+            <li><b>预剪枝树更保守。</b>深度 4、最小叶 8 的限制减少了过拟合，但也可能过早停止；取消限制后准确率明显上升。</li>
+            <li><b>缺失证据是两类模型的分水岭。</b>贝叶斯网络对未观测变量求和；决策树遇到未知分支会回退到当前节点多数类。</li>
+            <li><b>先验是均衡的。</b>五类各 800 条训练样本，因此没有证据时后验接近 20%，不能把本实验概率当作真实患病风险。</li>
+          </ul>
+        </section>
+      </div>
+
+      <footer class="site-foot">
+        <p>评估脚本与浏览器使用同一套算法实现；Node 测试还会用独立枚举法校验变量消元结果。</p>
+      </footer>
+    </section>
+
+    <!-- ============================ 实验说明 ============================ -->
+    <section class="view" id="view-about">
+      <div class="page-head">
+        <p class="eyebrow">ABOUT THIS LAB</p>
+        <h1>从计数表出发，搭一个可解释的诊断系统</h1>
+        <p class="lede">
+          这个页面本身就是一个实验成果：没有后端、没有 npm 依赖、没有机器学习库。
+          打开 HTML 后，浏览器读取课程数据、估计 CPT、训练 ID3，并在毫秒级完成一次诊断。
+        </p>
+      </div>
+
+      <div class="about-grid">
+        <section class="card about-card">
+          <h2>贝叶斯网络路线</h2>
+          <ol class="steps-list">
+            <li><b>建模：</b>一个五值疾病节点指向 16 个二值证据节点，形成 17 节点有向无环图。</li>
+            <li><b>估计：</b>用训练计数加拉普拉斯平滑，得到先验与每张条件概率表。</li>
+            <li><b>推理：</b>把证据代入 CPT，对隐藏变量逐个做因子相乘与求和消元，最后归一化。</li>
+            <li><b>解释：</b>页面展示消元顺序、每步输入因子、中间因子行数与结果表。</li>
+          </ol>
+        </section>
+
+        <section class="card about-card">
+          <h2>决策树路线</h2>
+          <ol class="steps-list">
+            <li><b>分裂准则：</b>信息熵与信息增益；每个节点选择增益最大的特征。</li>
+            <li><b>预剪枝：</b>限制最大深度与最小叶样本数，只有全部子分支达标才接受分裂。</li>
+            <li><b>预测：</b>从根节点沿特征取值下行；缺失或未见取值时回退到当前节点多数类。</li>
+            <li><b>解释：</b>高亮当前判定路径，列出全部 IF–THEN 规则及置信度。</li>
+          </ol>
+        </section>
+
+        <section class="card about-card">
+          <h2>数据集与限制</h2>
+          <p>
+            使用课程提供的 DDXPlus 呼吸道子集：5 种疾病、16 个二元证据、年龄、性别，
+            训练 4,000 条、测试 1,000 条。原始数据来自
+            <a href="https://github.com/mila-iqia/ddxplus" target="_blank" rel="noreferrer">DDXPlus</a>，
+            按 CC BY 4.0 使用并保留署名。
+          </p>
+          <p>
+            数据按疾病等量抽样，先验不代表真实发病率；症状是合成病例中的证据，不是临床诊断标准。
+            本系统仅用于知识表达与推理课程教学。
+          </p>
+        </section>
+
+        <section class="card about-card">
+          <h2>运行与复现</h2>
+          <p>项目是纯静态页面，双击 <code>index.html</code> 即可运行，也可以在目录中启动一个本地服务器：</p>
+          <pre><code>python3 -m http.server 8000
+# 打开 http://localhost:8000/</code></pre>
+          <p>算法自检（Node 18+，无第三方依赖）：</p>
+          <pre><code>node tests/test.cjs
+python3 python-lab/run.py --evaluate</code></pre>
+          <p class="tiny">
+            课程教程：
+            <a href="https://relumeow.top/AIIntroduceCourse/ch4-kr/tutorial.html" target="_blank" rel="noreferrer">tutorial.html</a>
+            ·
+            <a href="https://relumeow.top/AIIntroduceCourse/ch4-kr/playground.html" target="_blank" rel="noreferrer">playground.html</a>
+          </p>
+        </section>
+      </div>
+
+      <section class="card disclaimer-card">
+        <h2>教学声明</h2>
+        <p>
+          本项目是课程实验，不是医疗器械或临床决策系统。模型输出只反映课程子集上的统计模式，
+          不能用于自我诊断、用药或任何真实医疗决策。如有健康问题，请咨询专业医生。
+        </p>
+      </section>
+
+      <footer class="site-foot">
+        <p>知诊 Lab · 知识表达与推理实验 · 贝叶斯网络 + ID3 决策树</p>
+      </footer>
+    </section>
+  </main>
+
+  <script src="data/ddxplus.js"></script>
+  <script src="js/data.js"></script>
+  <script src="js/bayes.js"></script>
+  <script src="js/tree.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
